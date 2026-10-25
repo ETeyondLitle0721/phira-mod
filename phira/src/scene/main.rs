@@ -28,9 +28,9 @@ use std::{
     any::Any,
     cell::RefCell,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
     mem,
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -88,7 +88,7 @@ pub struct MainScene {
 
     // batch import
     batch_import_confirm: Arc<AtomicBool>,
-    batch_import: Option<(String, ExportInfo)>,
+    batch_import: Option<(BatchImportSource, ExportInfo)>,
     batch_import_task: Option<Task<Result<()>>>,
     batch_import_rx: Option<mpsc::Receiver<ImportChart>>,
     batch_imported_charts: Vec<ImportChart>,
@@ -98,6 +98,153 @@ pub struct MainScene {
 enum ImportChart {
     Imported(Box<LocalChart>, ParseWarnings),
     Skipped(String),
+}
+
+enum BatchImportSource {
+    Path(String),
+    File(File),
+}
+
+impl BatchImportSource {
+    fn into_file(self) -> Result<File> {
+        match self {
+            Self::Path(path) => Ok(File::open(path)?),
+            Self::File(file) => Ok(file),
+        }
+    }
+}
+
+/// Converts archives that package multiple difficulties as `charts/<difficulty>.json`
+/// into the existing batch-import format. Each generated chart archive contains
+/// the shared assets and one chart, so normal chart import remains the single
+/// source of truth for validation and metadata fixing.
+fn convert_multi_difficulty_archive(path: &str) -> Result<Option<(File, usize)>> {
+    let mut source = zip::ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let mut chart_paths = Vec::new();
+    let mut shared_paths = Vec::new();
+
+    for i in 0..source.len() {
+        let entry = source.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.enclosed_name().map(|it| it.to_string_lossy().replace('\\', "/")) else {
+            continue;
+        };
+        if let Some(chart_name) = name.strip_prefix("charts/") {
+            if !chart_name.is_empty()
+                && !chart_name.contains('/')
+                && Path::new(chart_name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                chart_paths.push((name, chart_name.to_owned()));
+            }
+        } else if name != "export.json"
+            && name != "info.yml"
+            && name != "info.txt"
+            && name != "info.csv"
+            && name != "chart.json"
+        {
+            shared_paths.push(name);
+        }
+    }
+
+    // A single-chart archive may also contain a `charts/` folder; only handle
+    // this convention when there are multiple charts and shared audio/artwork.
+    let is_audio = |path: &str| {
+        Path::new(path)
+            .extension()
+            .and_then(|it| it.to_str())
+            .is_some_and(|it| matches!(it.to_ascii_lowercase().as_str(), "mp3" | "ogg" | "wav" | "flac" | "aac"))
+    };
+    let is_image = |path: &str| {
+        Path::new(path)
+            .extension()
+            .and_then(|it| it.to_str())
+            .is_some_and(|it| matches!(it.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "avif" | "ppm"))
+    };
+    if chart_paths.len() < 2
+        || !shared_paths.iter().any(|it| is_audio(it))
+        || !shared_paths.iter().any(|it| is_image(it))
+    {
+        return Ok(None);
+    }
+
+    let preferred_path = |preferred: &str, predicate: &dyn Fn(&str) -> bool| {
+        shared_paths
+            .iter()
+            .find(|it| it.as_str().eq_ignore_ascii_case(preferred))
+            .or_else(|| shared_paths.iter().find(|it| predicate(it.as_str())))
+            .cloned()
+    };
+    let music = preferred_path("music.ogg", &is_audio).unwrap();
+    let illustration = preferred_path("illustration.png", &is_image).unwrap();
+    let archive_stem = Path::new(path)
+        .file_stem()
+        .and_then(|it| it.to_str())
+        .unwrap_or("Imported chart");
+    let archive_stem = archive_stem.strip_suffix("_all-assets").unwrap_or(archive_stem);
+    let chart_name = archive_stem.trim_matches(|c: char| c == '-' || c == '_' || c.is_whitespace());
+    let chart_name = if chart_name.is_empty() { "Imported chart" } else { chart_name };
+
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut export_file = tempfile()?;
+    {
+        let mut export_zip = zip::ZipWriter::new(&mut export_file);
+        for (index, (chart_path, chart_file_name)) in chart_paths.iter().enumerate() {
+            let label = Path::new(chart_file_name)
+                .file_stem()
+                .and_then(|it| it.to_str())
+                .unwrap_or(chart_file_name)
+                .to_ascii_uppercase();
+
+            let info = ChartInfo {
+                name: chart_name.to_owned(),
+                level: label,
+                chart: "chart.json".to_owned(),
+                music: music.clone(),
+                illustration: illustration.clone(),
+                ..ChartInfo::default()
+            };
+
+            let mut chart_file = tempfile()?;
+            {
+                let mut chart_zip = zip::ZipWriter::new(&mut chart_file);
+                for shared_path in &shared_paths {
+                    let mut entry = source.by_name(shared_path)?;
+                    chart_zip.start_file(shared_path.as_str(), options)?;
+                    std::io::copy(&mut entry, &mut chart_zip)?;
+                }
+                let mut entry = source.by_name(chart_path)?;
+                chart_zip.start_file("chart.json", options)?;
+                std::io::copy(&mut entry, &mut chart_zip)?;
+                chart_zip.start_file("info.yml", options)?;
+                chart_zip.write_all(serde_yaml::to_string(&info)?.as_bytes())?;
+                chart_zip.finish()?;
+            }
+            chart_file.seek(SeekFrom::Start(0))?;
+            export_zip.start_file(format!("custom/{index}.zip"), options)?;
+            std::io::copy(&mut chart_file, &mut export_zip)?;
+        }
+
+        export_zip.start_file(
+            "export.json",
+            options.compression_method(zip::CompressionMethod::Deflated),
+        )?;
+        serde_json::to_writer(
+            &mut export_zip,
+            &ExportInfo {
+                exported_at: chrono::Utc::now(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            },
+        )?;
+        export_zip.finish()?;
+    }
+    export_file.seek(SeekFrom::Start(0))?;
+    Ok(Some((export_file, chart_paths.len())))
 }
 
 impl MainScene {
@@ -444,14 +591,30 @@ impl Scene for MainScene {
                         Err(err) => {
                             show_error(err.context(itl!("import-failed")));
                         }
-                        Ok(None) => {
-                            self.import_task = Some(Task::new(async move {
-                                let file = File::open(&file).context("cannot open file")?;
-                                import_chart(file).await
-                            }));
-                        }
+                        Ok(None) => match convert_multi_difficulty_archive(&file) {
+                            Err(err) => show_error(err.context(itl!("import-failed"))),
+                            Ok(Some((file, count))) => {
+                                let info = ExportInfo {
+                                    exported_at: chrono::Utc::now(),
+                                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                                };
+                                self.batch_import = Some((BatchImportSource::File(file), info));
+                                self.batch_import_total = count;
+                                confirm_dialog(
+                                    itl!("batch-import"),
+                                    itl!("batch-import-confirm", "count" => count),
+                                    self.batch_import_confirm.clone(),
+                                );
+                            }
+                            Ok(None) => {
+                                self.import_task = Some(Task::new(async move {
+                                    let file = File::open(&file).context("cannot open file")?;
+                                    import_chart(file).await
+                                }));
+                            }
+                        },
                         Ok(Some((info, count))) => {
-                            self.batch_import = Some((file, info));
+                            self.batch_import = Some((BatchImportSource::Path(file), info));
                             self.batch_import_total = count;
                             confirm_dialog(itl!("batch-import"), itl!("batch-import-confirm", "count" => count), self.batch_import_confirm.clone());
                         }
@@ -622,7 +785,7 @@ impl Scene for MainScene {
                 self.batch_import_rx = Some(rx);
                 self.batch_imported_charts.clear();
                 self.batch_import_task = Some(Task::new(async move {
-                    let mut archive = zip::ZipArchive::new(BufReader::new(File::open(&file)?))?;
+                    let mut archive = zip::ZipArchive::new(BufReader::new(file.into_file()?))?;
                     let charts_dir = dir::charts()?;
                     for i in 0..archive.len() {
                         let mut file = archive.by_index(i)?;
