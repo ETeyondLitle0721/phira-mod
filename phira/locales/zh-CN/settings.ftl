@@ -61,6 +61,8 @@ item-prefer-reduced-motion = 减少动画效果
 item-prefer-reduced-motion-sub = 减少动画和视觉特效
 item-speed = 速度
 item-note-size = 音符大小
+item-judge-offset = 判定补偿
+item-judge-offset-sub = 仅平移判定时间，不影响画面与音频
 
 item-chart-debug = 谱面调试
 item-chart-debug-sub = 显示判定线编号和朝向

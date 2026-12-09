@@ -413,6 +413,7 @@ pub struct Resource {
     pub note_width: f32,
 
     pub time: f64,
+    pub judge_time: f64,
 
     pub alpha: f32,
     pub judge_line_color: Color,
@@ -534,6 +535,7 @@ impl Resource {
             note_width,
 
             time: 0.,
+            judge_time: 0.,
 
             alpha: 1.,
             judge_line_color: res_pack.info.fx_perfect(),

@@ -852,6 +852,7 @@ struct ChartList {
     use_keyboard_btn: DRectButton,
     speed_slider: Slider,
     size_slider: Slider,
+    judge_offset_slider: Slider,
 }
 
 impl ChartList {
@@ -866,6 +867,7 @@ impl ChartList {
             use_keyboard_btn: DRectButton::new(),
             speed_slider: Slider::new(0.5..2., 0.05),
             size_slider: Slider::new(0.8..1.2, 0.005),
+            judge_offset_slider: Slider::new(-500.0..500.0, 5.),
         }
     }
 
@@ -908,6 +910,9 @@ impl ChartList {
             return Ok(wt);
         }
         if let wt @ Some(_) = self.size_slider.touch(touch, t, &mut config.note_scale) {
+            return Ok(wt);
+        }
+        if let wt @ Some(_) = self.judge_offset_slider.touch(touch, t, &mut config.judge_offset) {
             return Ok(wt);
         }
         Ok(None)
@@ -966,6 +971,12 @@ impl ChartList {
         item! {
             render_title(ui, tl!("item-note-size"), None);
             self.size_slider.render(ui, rr, t, config.note_scale, format!("{:.3}", config.note_scale));
+        }
+        item! {
+            render_title(ui, tl!("item-judge-offset"), Some(tl!("item-judge-offset-sub")));
+            let offset = config.judge_offset * 1000.;
+            self.judge_offset_slider
+                .render(ui, rr, t, offset, format!("{offset:.0}ms"));
         }
         (w, h)
     }

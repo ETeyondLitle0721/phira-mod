@@ -420,6 +420,7 @@ impl Judge {
         let uptime = get_uptime();
 
         let t = res.time;
+        let judge_t = res.judge_time;
         // TODO optimize
         let mut touches: HashMap<u64, Touch> = {
             let mut touches = touches();
@@ -550,6 +551,7 @@ impl Judge {
                 touch.time
             }
         };
+        let judge_time_of = |touch: &Touch| time_of(touch) + judge_t - t;
         let mut judgements = Vec::new();
         // clicks & flicks
         for (id, touch) in touches.iter().enumerate() {
@@ -560,6 +562,7 @@ impl Judge {
                 continue;
             }
             let t = time_of(touch);
+            let jt = judge_time_of(touch);
             let mut closest = (None, X_DIFF_MAX, LIMIT_BAD, LIMIT_BAD + (X_DIFF_MAX / NOTE_WIDTH_RATIO_BASE - 1.).max(0.) * DIST_FACTOR);
             for (line_id, ((line, pos), (idx, st))) in chart.lines.iter_mut().zip(pos.iter()).zip(self.notes.iter_mut()).enumerate() {
                 let Some(pos) = pos[id] else {
@@ -573,7 +576,7 @@ impl Judge {
                     if !click && matches!(note.kind, NoteKind::Click | NoteKind::Hold { .. }) {
                         continue;
                     }
-                    let dt = (note.time - t) / spd;
+                    let dt = (note.time - jt) / spd;
                     if dt >= closest.3 {
                         break;
                     }
@@ -620,12 +623,12 @@ impl Judge {
                         match note.kind {
                             NoteKind::Click => {
                                 note.judge = JudgeStatus::Judged;
-                                judgements.push((if dt <= LIMIT_PERFECT { Judgement::Perfect } else { Judgement::Good }, line_id, id, Some(t)));
+                                judgements.push((if dt <= LIMIT_PERFECT { Judgement::Perfect } else { Judgement::Good }, line_id, id, Some(jt)));
                             }
                             NoteKind::Hold { .. } => {
                                 note.hitsound.play(res);
-                                self.judgements.borrow_mut().push((t, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
-                                note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, t, t, false, f64::INFINITY);
+                                self.judgements.borrow_mut().push((jt, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
+                                note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, jt, jt, false, f64::INFINITY);
                             }
                             _ => unreachable!(),
                         };
@@ -666,7 +669,7 @@ impl Judge {
                 .min_by_key(|(line_id, id)| chart.lines[*line_id].notes[*id as usize].time.not_nan())
             {
                 let note = &mut chart.lines[line_id].notes[id as usize];
-                let dt = (t - note.time).abs() / spd;
+                let dt = (judge_t - note.time).abs() / spd;
                 if dt <= if matches!(note.kind, NoteKind::Click) { LIMIT_BAD } else { LIMIT_GOOD } {
                     match note.kind {
                         NoteKind::Click => {
@@ -686,8 +689,8 @@ impl Judge {
                         }
                         NoteKind::Hold { .. } => {
                             note.hitsound.play(res);
-                            self.judgements.borrow_mut().push((t, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
-                            note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, t, t, false, f64::INFINITY);
+                            self.judgements.borrow_mut().push((judge_t, line_id as _, id, Err(dt <= LIMIT_PERFECT)));
+                            note.judge = JudgeStatus::Hold(dt <= LIMIT_PERFECT, judge_t, judge_t, false, f64::INFINITY);
                         }
                         _ => unreachable!(),
                     };
@@ -702,7 +705,7 @@ impl Judge {
                 let note = &mut line.notes[*id as usize];
                 if let NoteKind::Hold { end_time, .. } = &note.kind {
                     if let JudgeStatus::Hold(.., ref mut pre_judge, ref mut up_time) = note.judge {
-                        if (*end_time - t) / spd <= LIMIT_BAD {
+                        if (*end_time - judge_t) / spd <= LIMIT_BAD {
                             *pre_judge = true;
                             continue;
                         }
@@ -714,11 +717,11 @@ impl Judge {
                                 .iter()
                                 .any(|it| it.is_some_and(|it| (it.x - x).abs() as f64 / note.judge_area as f64 <= X_DIFF_MAX))
                         {
-                            if t > *up_time + UP_TOLERANCE {
+                            if judge_t > *up_time + UP_TOLERANCE {
                                 note.judge = JudgeStatus::Judged;
                                 judgements.push((Judgement::Miss, line_id, *id, None));
                             } else if up_time.is_infinite() {
-                                *up_time = t;
+                                *up_time = judge_t;
                             }
                         } else {
                             *up_time = f64::INFINITY;
@@ -730,7 +733,7 @@ impl Judge {
                     continue;
                 }
                 // process miss
-                let dt = (t - note.time) / spd;
+                let dt = (judge_t - note.time) / spd;
                 if dt > LIMIT_BAD {
                     note.judge = JudgeStatus::Judged;
                     judgements.push((Judgement::Miss, line_id, *id, None));
@@ -765,7 +768,7 @@ impl Judge {
                 let note = &mut line.notes[*id as usize];
                 if let JudgeStatus::Hold(perfect, .., diff, true, _) = note.judge {
                     if let NoteKind::Hold { end_time, .. } = &note.kind {
-                        if *end_time <= t {
+                        if *end_time <= judge_t {
                             note.judge = JudgeStatus::Judged;
                             judgements.push((if perfect { Judgement::Perfect } else { Judgement::Good }, line_id, *id, Some(diff)));
                             continue;
@@ -773,12 +776,12 @@ impl Judge {
                     }
                 }
                 // TODO adjust
-                let ghost_t = t + LIMIT_GOOD;
+                let ghost_t = judge_t + LIMIT_GOOD;
                 if matches!(note.kind, NoteKind::Click) {
                     if ghost_t < note.time {
                         break;
                     }
-                } else if t < note.time {
+                } else if judge_t < note.time {
                     continue;
                 }
                 if matches!(note.judge, JudgeStatus::PreJudge) {
@@ -803,7 +806,7 @@ impl Judge {
             let note = &line.notes[id as usize];
             let line_tr = line.now_transform(res, &chart.lines);
             self.commit(
-                t,
+                judge_t,
                 judgement,
                 line_id as _,
                 id,
@@ -812,7 +815,7 @@ impl Judge {
                 } else if matches!(note.kind, NoteKind::Drag | NoteKind::Flick) {
                     0.
                 } else {
-                    (diff.unwrap_or(t) - note.time) / spd
+                    (diff.unwrap_or(judge_t) - note.time) / spd
                 },
             );
             if matches!(note.kind, NoteKind::Hold { .. }) {

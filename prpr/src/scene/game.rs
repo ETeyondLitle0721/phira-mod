@@ -1017,6 +1017,7 @@ impl Scene for GameScene {
         };
         let time = (time - offset as f64).max(0.);
         self.res.time = time;
+        self.res.judge_time = time + self.res.config.judge_offset as f64;
         if !tm.paused() && self.pause_rewind.is_none() && self.mode != GameMode::View {
             self.gl.quad_gl.viewport(self.res.camera.viewport);
             self.judge.update(&mut self.res, &mut self.chart, &mut self.bad_notes);

@@ -61,6 +61,8 @@ item-prefer-reduced-motion = Prefer Reduced Motion
 item-prefer-reduced-motion-sub = Reduce animations and visual effects
 item-speed = Speed
 item-note-size = Note Size
+item-judge-offset = Judgment Compensation
+item-judge-offset-sub = Shift judgment timing only; visuals and audio stay unchanged.
 
 item-chart-debug = Show Line ID
 item-chart-debug-sub = Display the IDs and orientation of lines.

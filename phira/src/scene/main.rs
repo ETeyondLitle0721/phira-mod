@@ -139,7 +139,8 @@ fn convert_multi_difficulty_archive(path: &str) -> Result<Option<(File, usize)>>
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             {
-                chart_paths.push((name, chart_name.to_owned()));
+                let chart_name = chart_name.to_owned();
+                chart_paths.push((name, chart_name));
             }
         } else if name != "export.json"
             && name != "info.yml"
